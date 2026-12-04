@@ -24,6 +24,7 @@ members = [
     "crates/adv-unix",
     "crates/adv-wineserver",
     "apps/adv-run",
+    "apps/hitode-player",
     "apps/adv-jit-helper",
     "apps/adv-launcher/src-tauri",
     "tools/release/sign-update",
@@ -74,6 +75,8 @@ opt-level = 3
 # Optimize cold frontend, reporting, shader-translation and HTTP/TLS crates for
 # size while keeping every CPU, NT, graphics, audio and video crate at level 3.
 [profile.release.package.adv-launcher]
+opt-level = "s"
+[profile.release.package.hitode-player]
 opt-level = "s"
 [profile.release.package.adv-shell]
 opt-level = "s"

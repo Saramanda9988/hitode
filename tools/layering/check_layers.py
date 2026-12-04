@@ -46,6 +46,7 @@ RULES: dict[str, set[str]] = {
     "adv-runtime": {"adv-dx", "adv-drv", "adv-wineserver"},
     "adv-shell": {"adv-runtime", "adv-device", "adv-display", "adv-sync", "adv-report"},
     "adv-run": {"adv-shell"},
+    "hitode-player": {"adv-shell"},
     "adv-jit-helper": set(),
     # Tauri player frontend: library and in-game overlay over the native game view.
     "adv-launcher": {"adv-shell", "tauri-plugin-storage"},
