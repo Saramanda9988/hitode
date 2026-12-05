@@ -143,7 +143,7 @@ define_class!(
             let Some(window) = self.ivars().view.window() else { return };
             if window.attachedSheet().is_some() { return; }
             let panel = NSOpenPanel::openPanel(self.mtm());
-            panel.setTitle(&NSString::from_str("Mount disc in drive D:"));
+            panel.setTitle(Some(&NSString::from_str("Mount disc in drive D:")));
             panel.setCanChooseFiles(true);
             panel.setCanChooseDirectories(false);
             panel.setAllowsMultipleSelection(false);
