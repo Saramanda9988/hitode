@@ -100,7 +100,6 @@ jobs:
           name: hitode-player-macos-arm64
           path: |
             dist/hitode-player
-            dist/hitode-player-macos-arm64.tar.gz
             dist/SHA256SUMS.txt
           retention-days: 30
 
