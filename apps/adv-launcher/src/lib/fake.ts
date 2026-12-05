@@ -27,8 +27,8 @@ interface Seed {
 const seeds: Seed[] = [
   { cover: "cv1", engine: "KiriKiri 2", last: 1, hours: 12.5, sessions: 9, favorite: true, path: `${PREVIEW_IMPORTS}/star-island/main` },
   { cover: "cv2", engine: "NScripter", last: 3, hours: 31, sessions: 22, favorite: true, path: `${PREVIEW_IMPORTS}/star-island/after-story` },
-  { cover: "cv3", engine: "SoftPAL", last: 7, hours: 8, sessions: 6, title: "Rainy Bookshop", path: `${PREVIEW_IMPORTS}/rainy-bookshop` },
-  { cover: "cv4", engine: "KiriKiri 2", last: 14, hours: 46, sessions: 31, favorite: true, title: "Tide Letters", path: "~/Games/tide-letters" },
+  { cover: "cv3", engine: "SoftPAL", last: 7, hours: 8, sessions: 6, path: `${PREVIEW_IMPORTS}/sample-3` },
+  { cover: "cv4", engine: "KiriKiri 2", last: 14, hours: 46, sessions: 31, favorite: true, path: "~/Games/sample-4" },
   { cover: "cv5", engine: "CatSystem2", last: 30, hours: 3, sessions: 2 },
   { cover: "cv6", engine: "Yu-RIS", last: null, hours: 0, nsfw: true },
   { cover: "cv7", engine: "SoftPAL", last: null, hours: 0 },
@@ -61,6 +61,33 @@ function daily(index: number, last: number | null): number[] {
 
 export function fakeLibrary(): Game[] {
   return seeds.map((s, i) => fakeGame(s, i));
+}
+
+export function fakeRecords(): Game[] {
+  return [
+    {
+      ...fakeGame(
+        { cover: "cv6", engine: "KiriKiri 2", last: 5, hours: 24.5, sessions: 14, title: sampleTitle(13) },
+        101,
+      ),
+      id: "removed-game-demo",
+      path: "",
+      offline: null,
+      archived: true,
+      archivedAt: now - 4 * DAY,
+    },
+    {
+      ...fakeGame(
+        { cover: "cv11", engine: "SoftPAL", last: 90, hours: 38, sessions: 0, title: sampleTitle(14) },
+        102,
+      ),
+      id: "r2",
+      path: "",
+      offline: null,
+      archived: true,
+      archivedAt: now - 60 * DAY,
+    },
+  ];
 }
 
 function fakeGame(s: Seed, i: number): Game {

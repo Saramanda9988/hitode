@@ -3,7 +3,7 @@ import type { FastForward, Filter } from "./prefs.svelte";
 
 // Persisted per-game settings and browser-only library maintenance fixtures.
 
-export const APP_VERSION = "0.3.0";
+export const APP_VERSION = "0.3.1";
 export const DATA_DIR = "~/Library/Application Support/org.hitode.launcher";
 
 export interface LibraryRoot {
@@ -82,6 +82,9 @@ export interface GameSetup {
   exe: string;
   discs: string[];
   fontFiles: string[];
+  /** Per-game remembered audio level (0–100) and mute state. */
+  volume?: number;
+  muted?: boolean;
   overrides: Partial<GameValues>;
 }
 
