@@ -12,13 +12,17 @@ on:
         type: string
         required: false
         default: ''
+      update_latest:
+        description: Also update the rolling player-latest release manifest (requires release_tag)
+        type: boolean
+        default: true
 
 permissions:
   contents: write
 
 concurrency:
-  group: build-player-${{ github.ref }}
-  cancel-in-progress: true
+  group: build-player-${{ inputs.release_tag != '' && inputs.update_latest && 'rolling-release' || inputs.release_tag || github.ref }}
+  cancel-in-progress: ${{ inputs.release_tag == '' }}
 
 env:
   CARGO_INCREMENTAL: '0'
@@ -84,13 +88,50 @@ jobs:
           echo ""
 
       - name: Package release archive
+        env:
+          TAG: ${{ inputs.release_tag }}
         run: |
+          if [[ "$TAG" == player-latest ]]; then
+            echo "::error::Use a versioned release_tag. player-latest is reserved for the rolling manifest."
+            exit 1
+          fi
           mkdir -p dist
           bin="target/aarch64-apple-darwin/release/hitode-player"
           cp "$bin" dist/hitode-player
           chmod 755 dist/hitode-player
           COPYFILE_DISABLE=1 tar -czf dist/hitode-player-macos-arm64.tar.gz -C dist hitode-player
           (cd dist && shasum -a 256 hitode-player hitode-player-macos-arm64.tar.gz > SHA256SUMS.txt)
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          from pathlib import Path
+          from urllib.parse import quote
+
+          archive = Path("dist/hitode-player-macos-arm64.tar.gz")
+          tag = os.environ["TAG"]
+          commit = os.environ["GITHUB_SHA"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          wine = json.loads(Path("tools/release/wine.json").read_text())["dist"]
+          digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+          manifest = {
+              "schemaVersion": 1,
+              "player": {
+                  "version": tag or commit,
+                  "commit": commit,
+                  "url": f"https://github.com/{repo}/releases/download/{quote(tag, safe='')}/{archive.name}" if tag else "",
+                  "sha256": digest,
+                  "binary": "hitode-player",
+              },
+              "wine": {
+                  "id": f"{wine['directory']}-{wine['sha256'][:12]}",
+                  "url": wine["url"],
+                  "sha256": wine["sha256"],
+                  "directory": wine["directory"],
+              },
+          }
+          Path("dist/manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
           ls -lh dist/
           cat dist/SHA256SUMS.txt
 
@@ -100,25 +141,45 @@ jobs:
           name: hitode-player-macos-arm64
           path: |
             dist/hitode-player
+            dist/manifest.json
             dist/SHA256SUMS.txt
           retention-days: 30
 
       - name: Publish GitHub Release (when release_tag is provided)
         if: ${{ inputs.release_tag != '' }}
+        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.release_tag }}
+          UPDATE_LATEST: ${{ inputs.update_latest }}
         run: |
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" \
-              dist/hitode-player-macos-arm64.tar.gz \
-              dist/SHA256SUMS.txt \
-              --clobber
+          assets=(dist/hitode-player-macos-arm64.tar.gz dist/manifest.json dist/SHA256SUMS.txt)
+          if existing=$(gh release view "$TAG" --json assets --jq '.assets[].name'); then
+            # Complete a partial release, preserving the contents of published versioned assets.
+            missing=()
+            for asset in "${assets[@]}"; do
+              name=${asset##*/}
+              if grep -Fxq "$name" <<< "$existing"; then
+                gh release download "$TAG" --pattern "$name" --output - | cmp - "$asset"
+              else
+                missing+=("$asset")
+              fi
+            done
+            if (( ${#missing[@]} )); then
+              gh release upload "$TAG" "${missing[@]}"
+            fi
           else
-            gh release create "$TAG" \
-              dist/hitode-player-macos-arm64.tar.gz \
-              dist/SHA256SUMS.txt \
+            gh release create "$TAG" "${assets[@]}" \
               --target "$GITHUB_SHA" \
               --title "hitode-player $TAG" \
               --notes "Standalone minimal macOS ARM64 AppKit/Metal player built from Hitode \`adv-shell\` for LunaBox."
+          fi
+          if [[ "$UPDATE_LATEST" == true ]]; then
+            if gh release view player-latest >/dev/null 2>&1; then
+              gh release upload player-latest dist/manifest.json dist/SHA256SUMS.txt --clobber
+            else
+              gh release create player-latest dist/manifest.json dist/SHA256SUMS.txt \
+                --target "$GITHUB_SHA" --latest=false --title "hitode-player latest" \
+                --notes "The manifest links to the versioned macOS ARM64 player archive."
+            fi
           fi

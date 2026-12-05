@@ -14,6 +14,7 @@ Usage: hitode-player [--exe] GAME.exe [options]
   --wine-prefix PATH           Wine prefix
   --data-dir PATH              Game data (default: ~/Library/Application Support/LunaBox/hitode-data/<exe-stem>)
   --title TEXT                 Window title (default: executable stem)
+  --icon PATH                  Fallback Dock image when the executable has no usable icon
   --codepage auto|932|936|950  Guest code page (default: auto)
   --upscaler MODE              off (default), anime4k, cunny, artcnn, k7
   --scaling MODE               fit (default), integer, stretch
@@ -52,6 +53,8 @@ pub struct Playback {
 
 pub struct Game {
     pub options: Options,
+    pub exe: PathBuf,
+    pub icon: Option<PathBuf>,
     pub wine: PathBuf,
     pub title: String,
     pub width: u32,
@@ -120,6 +123,7 @@ pub fn parse(
     home: Option<&Path>,
 ) -> Result<Command, String> {
     let mut exe = None;
+    let mut icon = None;
     let mut wine = None;
     let mut prefix = None;
     let mut data = None;
@@ -157,6 +161,7 @@ pub fn parse(
             "--wine-prefix" => prefix = Some(PathBuf::from(value()?)),
             "--data-dir" => data = Some(PathBuf::from(value()?)),
             "--title" => title = Some(text()?),
+            "--icon" => icon = Some(PathBuf::from(value()?)),
             "--codepage" => {
                 codepage = match text()?.as_str() {
                     "auto" => None,
@@ -250,7 +255,7 @@ pub fn parse(
     // inside the distribution as symlink targets in the prefix.
     let exe = std::path::absolute(exe).map_err(|e| format!("game executable: {e}"))?;
     let wine = std::path::absolute(wine).map_err(|e| format!("Wine distribution: {e}"))?;
-    let mut options = Options::new(exe, data);
+    let mut options = Options::new(exe.clone(), data);
     options.wine_prefix = prefix;
     options.codepage = codepage;
     options.font_families = families;
@@ -260,6 +265,8 @@ pub fn parse(
     options.audio = audio;
     Ok(Command::Play(Box::new(Game {
         options,
+        exe,
+        icon,
         wine,
         title,
         width,
@@ -314,6 +321,8 @@ mod tests {
     fn defaults() {
         let g = game(&["a/My Game.exe", "--wine", "dist"]);
         assert_eq!(g.title, "My Game");
+        assert_eq!(g.exe, std::path::absolute("a/My Game.exe").unwrap());
+        assert_eq!(g.icon, None);
         assert_eq!(g.wine, std::path::absolute("dist").unwrap());
         assert_eq!((g.width, g.height), (960, 600));
         assert_eq!(g.playback.volume, 100);
@@ -337,6 +346,8 @@ mod tests {
             "data",
             "--title",
             "Novel",
+            "--icon",
+            "Cover Art.png",
             "--codepage",
             "950",
             "--upscaler",
@@ -384,6 +395,8 @@ mod tests {
         assert!(!g.options.audio && g.playback.toggle);
         assert_eq!((g.playback.volume, g.width, g.height), (0, 800, 480));
         assert_eq!(g.title, "Novel");
+        assert_eq!(g.exe, std::path::absolute("a.exe").unwrap());
+        assert_eq!(g.icon.as_deref(), Some(Path::new("Cover Art.png")));
         assert_eq!(g.playback.upscaler, Upscaler::K7);
         assert_eq!(g.playback.scaling, Scaling::Integer);
     }
@@ -406,6 +419,7 @@ mod tests {
             vec!["--cdrom", "d=a", "--cdrom", "D=b"],
             vec!["--exe", "another.exe"],
             vec!["--wine"],
+            vec!["--icon"],
             vec!["--upscaler", "unknown"],
         ] {
             let mut argv = vec!["g.exe", "--wine", "dist"];

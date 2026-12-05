@@ -1,6 +1,8 @@
 #[cfg(target_os = "macos")]
 mod cli;
 #[cfg(target_os = "macos")]
+mod icon;
+#[cfg(target_os = "macos")]
 mod overlay;
 
 #[cfg(target_os = "macos")]
@@ -39,7 +41,7 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(target_os = "macos")]
 mod mac {
-    use crate::{cli::Game, overlay::Controller};
+    use crate::{cli::Game, icon, overlay::Controller};
     use adv_shell::{Execution, Session, window::GameView};
     use block2::RcBlock;
     use objc2::{MainThreadMarker, MainThreadOnly, rc::Retained, runtime::ProtocolObject};
@@ -186,6 +188,10 @@ mod mac {
         let app = NSApplication::sharedApplication(mtm);
         app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
         app.finishLaunching();
+        if let Some(dock_icon) = icon::load_dock_icon(&game.exe, game.icon.as_deref()) {
+            // SAFETY: AppKit receives a non-null, validated image on the main thread.
+            unsafe { app.setApplicationIconImage(Some(&dock_icon)) };
+        }
 
         let frame = NSRect::new(
             NSPoint::new(0., 0.),
