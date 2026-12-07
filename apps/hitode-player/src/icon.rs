@@ -24,7 +24,7 @@ fn dword(bytes: &[u8], offset: usize) -> Option<u32> {
 // Both ends of the RVA range must be backed by the same section's raw data.
 fn rva_to_offset(file: &[u8], sections: &[u8], rva: u32, size: u32) -> Option<usize> {
     rva.checked_add(size)?;
-    for section in sections.chunks_exact(40) {
+    for section in sections.as_chunks::<40>().0 {
         let Some(delta) = rva.checked_sub(dword(section, 12)?) else {
             continue;
         };
@@ -86,13 +86,13 @@ impl<'a> Resources<'a> {
         })
     }
 
-    fn entries(&self, offset: u32) -> Option<std::slice::ChunksExact<'a, u8>> {
+    fn entries(&self, offset: u32) -> Option<&'a [[u8; 8]]> {
         let dir = self.directory.get(offset as usize..)?;
         let count = usize::from(word(dir, 12)?) + usize::from(word(dir, 14)?);
-        Some(bytes_at(dir, 16, count.checked_mul(8)?)?.chunks_exact(8))
+        Some(bytes_at(dir, 16, count.checked_mul(8)?)?.as_chunks::<8>().0)
     }
 
-    fn children(&self, entry: &[u8]) -> Option<std::slice::ChunksExact<'a, u8>> {
+    fn children(&self, entry: &[u8]) -> Option<&'a [[u8; 8]]> {
         let target = dword(entry, 4)?;
         if target & DIRECTORY == 0 {
             return None;
@@ -100,13 +100,16 @@ impl<'a> Resources<'a> {
         self.entries(target & !DIRECTORY)
     }
 
-    fn of_type(&self, id: u32) -> Option<std::slice::ChunksExact<'a, u8>> {
-        let entry = self.entries(0)?.find(|entry| dword(entry, 0) == Some(id))?;
+    fn of_type(&self, id: u32) -> Option<&'a [[u8; 8]]> {
+        let entry = self
+            .entries(0)?
+            .iter()
+            .find(|entry| dword(entry.as_slice(), 0) == Some(id))?;
         self.children(entry)
     }
 
     fn first_language_data(&self, entry: &[u8]) -> Option<&'a [u8]> {
-        let language = self.children(entry)?.next()?;
+        let language = self.children(entry)?.first()?;
         let target = dword(language, 4)?;
         if target & DIRECTORY != 0 {
             return None;
@@ -123,7 +126,7 @@ impl<'a> Resources<'a> {
 
 pub fn extract_pe_ico(pe_bytes: &[u8]) -> Option<Vec<u8>> {
     let resources = Resources::parse(pe_bytes)?;
-    let group = resources.first_language_data(resources.of_type(14)?.next()?)?;
+    let group = resources.first_language_data(resources.of_type(14)?.first()?)?;
     if word(group, 0)? != 0 || word(group, 2)? != 1 {
         return None;
     }
@@ -139,13 +142,13 @@ pub fn extract_pe_ico(pe_bytes: &[u8]) -> Option<Vec<u8>> {
 
     let mut resolved = Vec::new();
     let mut payload_size = 0u32;
-    for entry in entries.chunks_exact(14) {
-        if *entry.get(3)? != 0 {
+    for entry in entries.as_chunks::<14>().0 {
+        if entry[3] != 0 {
             return None;
         }
         if let Some(&image) = icons.get(&word(entry, 12)?) {
             payload_size = payload_size.checked_add(u32::try_from(image.len()).ok()?)?;
-            resolved.push((entry.get(..8)?, image));
+            resolved.push((&entry[..8], image));
         }
     }
     let count = u16::try_from(resolved.len()).ok()?;
