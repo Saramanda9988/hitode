@@ -82,6 +82,8 @@ pub struct Gpu {
     stream: stream::ExecutionStream,
     pipeline_jobs:
         Arc<std::sync::Mutex<std::collections::HashMap<[u8; 32], pipelines::PipelineJob>>>,
+    pipeline_cache: Option<Arc<adv_gpu::pipeline::PipelineCache>>,
+    compute_cache: std::cell::RefCell<modern::ComputeCache>,
     pipeline_counters: super::compile::CompileCounters,
     facade_id: u64,
     failure: Arc<std::sync::Mutex<Option<Error>>>,
@@ -127,6 +129,11 @@ impl Gpu {
     /// Clone the active execution's GPU device on this thread, if one is running.
     pub(crate) fn current_device() -> Option<adv_gpu::Device> {
         EXECUTION.with(|cached| cached.borrow().upgrade().map(|e| e.device.clone()))
+    }
+    /// Return the Android kernel thread ID of the active GPU owner thread, if started.
+    #[cfg(target_os = "android")]
+    pub fn current_owner_tid() -> Option<i32> {
+        EXECUTION.with(|cached| cached.borrow().upgrade().and_then(|e| e.owner.tid()))
     }
     fn start(
         fallback: bool,
@@ -220,6 +227,8 @@ impl Gpu {
             device,
             stream,
             pipeline_jobs,
+            pipeline_cache: None,
+            compute_cache: std::cell::RefCell::new(modern::ComputeCache::default()),
             pipeline_counters,
             facade_id,
             failure,

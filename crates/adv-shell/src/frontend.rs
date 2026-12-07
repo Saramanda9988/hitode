@@ -47,6 +47,9 @@ pub struct Worker {
     /// The host frame clock's vsync grid, handed to guest refresh pacing.
     #[cfg(host_view)]
     pub(crate) vsync: Option<Arc<adv_sync::vsync::Vsync>>,
+    /// Shared rational 60 Hz cadence origin synchronized with `RefreshPacer`.
+    #[cfg(host_view)]
+    pub(crate) cadence_origin: Option<crate::frame_pacer::CadenceOrigin>,
     incoming: spsc::Consumer<Delivery>,
     requests: spsc::Producer<Request>,
     #[cfg(not(any(host_view, feature = "gpu")))]
@@ -120,6 +123,8 @@ pub fn channel(wake: WakeEvent, keys: Arc<KeyState>) -> Result<(Worker, Ui), Str
             display: None,
             #[cfg(host_view)]
             vsync: None,
+            #[cfg(host_view)]
+            cadence_origin: None,
             incoming,
             requests: requests_tx,
             #[cfg(not(any(host_view, feature = "gpu")))]
@@ -496,7 +501,6 @@ impl Ui {
                     }
                     crate::display::Feedback::Presented(completed) => completed,
                 };
-                window.frame_presented();
                 self.metric(Delivery::Native(completed.stats));
                 window.native_canvas(completed.canvas)?;
                 window.place(Some(completed.placement));
@@ -597,41 +601,68 @@ pub(crate) struct RefreshPacer {
     last_counted: Option<i64>,
     cadence_origin: i64,
     cadence_step: u64,
+    shared_origin: Option<crate::frame_pacer::CadenceOrigin>,
 }
 #[cfg(any(target_os = "android", test))]
 impl RefreshPacer {
     const SIXTY_NS: i64 = 16_666_667;
     const UNKNOWN_FLOOR_NS: i64 = Self::SIXTY_NS - Self::SIXTY_NS / 10;
 
-    fn anchor(&mut self, frame_ns: i64) -> bool {
+    pub(crate) fn with_origin(origin: crate::frame_pacer::CadenceOrigin) -> Self {
+        Self {
+            shared_origin: Some(origin),
+            ..Self::default()
+        }
+    }
+
+    fn anchor(&mut self, frame_ns: i64, frame_at: Option<Instant>) -> bool {
         self.last_counted = Some(frame_ns);
         self.cadence_origin = frame_ns;
         self.cadence_step = 0;
+        if let (Some(shared), Some(at)) = (&self.shared_origin, frame_at) {
+            shared.set(at);
+        }
         true
     }
 
     /// Whether the vsync at `frame_ns` counts as a presentation refresh.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn counts(&mut self, frame_ns: i64, period_ns: i64) -> bool {
+        self.counts_inner(frame_ns, period_ns, None)
+    }
+
+    /// Whether the vsync at `frame_ns` counts as a presentation refresh,
+    /// publishing any re-anchored cadence origin to the shared `HostPacer`.
+    pub(crate) fn counts_with_instant(
+        &mut self,
+        frame_ns: i64,
+        period_ns: i64,
+        frame_at: Instant,
+    ) -> bool {
+        self.counts_inner(frame_ns, period_ns, Some(frame_at))
+    }
+
+    fn counts_inner(&mut self, frame_ns: i64, period_ns: i64, frame_at: Option<Instant>) -> bool {
         let Some(last) = self.last_counted else {
-            return self.anchor(frame_ns);
+            return self.anchor(frame_ns, frame_at);
         };
         let elapsed = frame_ns.saturating_sub(last);
         if period_ns <= 0 {
             return if elapsed >= Self::UNKNOWN_FLOOR_NS {
-                self.anchor(frame_ns)
+                self.anchor(frame_ns, frame_at)
             } else {
                 false
             };
         }
         let rate = 1e9 / period_ns as f64;
         if rate <= 60.0 * 1.01 {
-            return self.anchor(frame_ns);
+            return self.anchor(frame_ns, frame_at);
         }
         let whole = (rate / 60.0).round();
         if whole >= 2.0 && (rate - whole * 60.0).abs() <= 0.01 * rate {
             let every = whole as i64;
             return if elapsed >= every * period_ns - period_ns / 2 {
-                self.anchor(frame_ns)
+                self.anchor(frame_ns, frame_at)
             } else {
                 false
             };
@@ -641,13 +672,15 @@ impl RefreshPacer {
             i128::from(self.cadence_origin) + (i128::from(next_step) * 1_000_000_000 + 30) / 60;
         let next_ideal =
             i128::from(self.cadence_origin) + (i128::from(next_step + 1) * 1_000_000_000 + 30) / 60;
-        let snap_margin = i128::from(period_ns / 2);
+        // Match `HostPacer`'s round-half-up `(ideal - v0 + p/2).div_euclid(p)`
+        // tie-breaking identically for both even and odd `period_ns`.
+        let snap_margin = i128::from((period_ns - 1) / 2);
         let frame = i128::from(frame_ns);
         if frame < ideal - snap_margin {
             return false;
         }
         if frame >= next_ideal - snap_margin {
-            return self.anchor(frame_ns);
+            return self.anchor(frame_ns, frame_at);
         }
         self.last_counted = Some(frame_ns);
         self.cadence_step = next_step;
@@ -774,9 +807,123 @@ impl PeriodEstimator {
         self.inferred
     }
 }
-#[cfg(any(mobile, test))]
+#[cfg(any(target_os = "android", test))]
 pub(crate) fn request_vsync(next: Option<Instant>, pending: bool) -> bool {
     !pending && next.is_some_and(|next| next <= Instant::now())
+}
+/// Idle-hysteresis controller for Apple `CADisplayLink` keep-alive.
+///
+/// Keeps the display link active across frame bursts (including frames that
+/// cross a vsync boundary) so ProMotion holds its 60 Hz cadence and
+/// `vsync.phase(now)` stays fresh without per-frame pause/unpause churn. After
+/// `IDLE_THRESHOLD` consecutive quiet callbacks with no new frame activity, or
+/// immediately on hide/minimize/occlude/sleep/pause/stop, the link pauses so
+/// still screens return to 0 Hz with zero wakeups (HOST-SES-2, HOST-SES-10).
+#[cfg(any(target_vendor = "apple", test))]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DisplayLinkHysteresis {
+    running: bool,
+    activity: bool,
+    idle_callbacks: u8,
+}
+
+#[cfg(any(target_vendor = "apple", test))]
+impl DisplayLinkHysteresis {
+    /// Consecutive callbacks without new frame activity before pausing.
+    pub(crate) const IDLE_THRESHOLD: u8 = 4;
+
+    /// Records new frame activity and returns `true` if the link transitions
+    /// from paused to running (caller must call `setPaused(false)`).
+    pub(crate) fn request(&mut self) -> bool {
+        self.activity = true;
+        self.idle_callbacks = 0;
+        if self.running {
+            false
+        } else {
+            self.running = true;
+            true
+        }
+    }
+
+    /// Advances state on a `CADisplayLink` callback and returns `true` when
+    /// the idle threshold is reached (caller must call `setPaused(true)`).
+    pub(crate) fn on_callback(&mut self) -> bool {
+        if !self.running {
+            return true;
+        }
+        if self.activity {
+            self.activity = false;
+            self.idle_callbacks = 0;
+            return false;
+        }
+        self.idle_callbacks = self.idle_callbacks.saturating_add(1);
+        if self.idle_callbacks >= Self::IDLE_THRESHOLD {
+            self.running = false;
+            self.idle_callbacks = 0;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Immediately pauses the link (hide, minimize, occlude, sleep, pause, stop).
+    pub(crate) fn pause(&mut self) {
+        self.running = false;
+        self.activity = false;
+        self.idle_callbacks = 0;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_running(&self) -> bool {
+        self.running
+    }
+}
+
+/// Recovers Android's Choreographer frame clock when an older or power-saving
+/// compositor stalls or drops a posted vsync callback while a frame is waiting.
+/// Healthy displays answer within one refresh (~4–33 ms), so this watchdog
+/// stays silent on modern devices and disarms completely while idle.
+#[cfg(any(target_os = "android", test))]
+#[derive(Default)]
+pub(crate) struct VsyncWatchdog {
+    generation: u64,
+    armed_at: Option<Instant>,
+}
+#[cfg(any(target_os = "android", test))]
+impl VsyncWatchdog {
+    pub(crate) const STALL_TIMEOUT: Duration = Duration::from_millis(120);
+
+    pub(crate) fn on_post(&mut self, now: Instant, waiting: bool) -> u64 {
+        self.generation = self.generation.wrapping_add(1);
+        self.armed_at = waiting.then_some(now);
+        self.generation
+    }
+
+    pub(crate) fn note_waiting(&mut self, now: Instant) {
+        self.armed_at.get_or_insert(now);
+    }
+
+    pub(crate) fn on_callback(&mut self, generation: u64) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.armed_at = None;
+        true
+    }
+
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.armed_at.map(|at| at + Self::STALL_TIMEOUT)
+    }
+
+    pub(crate) fn expired(&self, now: Instant) -> bool {
+        self.armed_at
+            .is_some_and(|at| now.saturating_duration_since(at) >= Self::STALL_TIMEOUT)
+    }
+
+    pub(crate) fn recover(&mut self) {
+        self.generation = self.generation.wrapping_add(1);
+        self.armed_at = None;
+    }
 }
 impl Drop for Ui {
     fn drop(&mut self) {
@@ -989,6 +1136,51 @@ mod tests {
             }
         }
     }
+    // spec: HOST-SES-2, HOST-SES-10
+    #[test]
+    fn display_link_hysteresis_keeps_bursts_active_and_pauses_when_idle_or_hidden() {
+        let mut clock = DisplayLinkHysteresis::default();
+        assert!(!clock.is_running());
+
+        // First frame unpauses the display link.
+        assert!(clock.request());
+        assert!(clock.is_running());
+
+        // Active 60 Hz burst: repeated request + callback never pauses or churns.
+        for _ in 0..8 {
+            assert!(!clock.on_callback());
+            assert!(clock.is_running());
+            assert!(!clock.request(), "already running; must not toggle paused");
+        }
+
+        // A slow burst frame crossing 3 vsync boundaries stays active without pausing.
+        assert!(!clock.on_callback()); // consumes prior activity
+        for _ in 0..DisplayLinkHysteresis::IDLE_THRESHOLD - 1 {
+            assert!(!clock.on_callback());
+            assert!(clock.is_running());
+        }
+        // Frame finishes before the 4th quiet callback: resets hysteresis cleanly.
+        assert!(!clock.request());
+        assert!(!clock.on_callback());
+        assert!(clock.is_running());
+
+        // Still screen: 4 consecutive quiet callbacks pause the display link (0 Hz).
+        for step in 1..=DisplayLinkHysteresis::IDLE_THRESHOLD {
+            let paused = clock.on_callback();
+            assert_eq!(paused, step == DisplayLinkHysteresis::IDLE_THRESHOLD);
+        }
+        assert!(!clock.is_running());
+
+        // Next frame unpauses again cleanly.
+        assert!(clock.request());
+        assert!(clock.is_running());
+
+        // Hide / minimize / suspend / stop pauses immediately regardless of budget.
+        clock.pause();
+        assert!(!clock.is_running());
+        assert!(clock.on_callback());
+    }
+
     // spec: AND-APP-10
     #[test]
     fn vsync_is_requested_only_for_pending_content_and_coalesces_wakes() {
@@ -1202,5 +1394,42 @@ mod tests {
         // Mouse button state flags never alias modifier keys.
         update_keys(&keys, 0x201, 0x10, 0);
         assert_eq!(keys.get(0xa0), 0);
+    }
+    // spec: AND-APP-10, HOST-SES-2
+    #[test]
+    fn vsync_watchdog_stays_silent_when_healthy_and_recovers_stalled_callbacks() {
+        let mut watchdog = VsyncWatchdog::default();
+        assert_eq!(watchdog.deadline(), None);
+
+        // Background probes without a waiting frame never arm the watchdog.
+        let t0 = Instant::now();
+        let probe = watchdog.on_post(t0, false);
+        assert_eq!(watchdog.deadline(), None);
+        assert!(!watchdog.expired(t0 + VsyncWatchdog::STALL_TIMEOUT * 2));
+        // If a frame arrives while the probe is in flight, the deadline arms.
+        watchdog.note_waiting(t0 + Duration::from_millis(5));
+        assert_eq!(
+            watchdog.deadline(),
+            Some(t0 + Duration::from_millis(5) + VsyncWatchdog::STALL_TIMEOUT)
+        );
+        // A healthy callback completes before timeout and disarms.
+        assert!(watchdog.on_callback(probe));
+        assert_eq!(watchdog.deadline(), None);
+
+        // A stalled waiting callback expires once STALL_TIMEOUT elapses; after
+        // recovery, the late stale callback is rejected and never clears state.
+        let t1 = t0 + Duration::from_millis(20);
+        let stalled = watchdog.on_post(t1, true);
+        assert!(!watchdog.expired(t1 + VsyncWatchdog::STALL_TIMEOUT - Duration::from_millis(1)));
+        assert!(watchdog.expired(t1 + VsyncWatchdog::STALL_TIMEOUT));
+        watchdog.recover();
+        assert_eq!(watchdog.deadline(), None);
+        assert!(!watchdog.on_callback(stalled));
+
+        let next = watchdog.on_post(t1 + VsyncWatchdog::STALL_TIMEOUT, true);
+        assert_ne!(next, stalled);
+        assert!(!watchdog.on_callback(stalled));
+        assert!(watchdog.on_callback(next));
+        assert_eq!(watchdog.deadline(), None);
     }
 }
