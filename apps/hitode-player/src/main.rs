@@ -3,6 +3,8 @@ mod cli;
 #[cfg(target_os = "macos")]
 mod icon;
 #[cfg(target_os = "macos")]
+mod l10n;
+#[cfg(target_os = "macos")]
 mod overlay;
 
 #[cfg(target_os = "macos")]
@@ -229,6 +231,16 @@ mod mac {
         // Session attaches guest menus to this exact NSMenu instance.
         let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm), &NSString::from_str(""));
         app.setMainMenu(Some(&menu));
+        let initial_disc = game
+            .options
+            .cdroms
+            .iter()
+            .find(|(letter, _)| *letter == 'D')
+            .map(|(_, path)| path.clone());
+        let title = game.title;
+        let exe = game.exe;
+        let lang = game.lang;
+        let playback = game.playback;
         let execution = Execution::new(game.wine)?;
         let result = Rc::new(RefCell::new(None));
         let output = result.clone();
@@ -250,13 +262,23 @@ mod mac {
             }),
             &execution,
         )?);
-        let playback = game.playback;
         session.set_upscaler(playback.upscaler);
         session.set_scaling(playback.scaling);
         session.set_volume(playback.volume);
         session.set_fast_forward_toggle(playback.toggle);
 
-        let controller = Controller::install(&content, view, &menu, session.clone(), playback);
+        let controller = Controller::install(
+            &window,
+            &content,
+            view,
+            &menu,
+            session.clone(),
+            playback,
+            &title,
+            exe,
+            initial_disc,
+            lang.as_deref(),
+        );
         window.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
         app.setDelegate(Some(ProtocolObject::from_ref(&*controller)));
         let observers = observe(&session, &window);
@@ -273,6 +295,7 @@ mod mac {
         if result.borrow().is_none() {
             app.run();
         }
+        controller.shutdown();
         drop(observers);
         app.setDelegate(None);
         window.setDelegate(None);

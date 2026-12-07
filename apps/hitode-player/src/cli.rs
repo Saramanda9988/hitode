@@ -24,6 +24,8 @@ Usage: hitode-player [--exe] GAME.exe [options]
   --cdrom D=PATH               Mount a disc image (repeatable, C is reserved)
   --volume 0..100              Initial volume (default: 100)
   --fast-forward-toggle        Use toggle mode for the fast-forward key
+  --show-fps                   Show the top-left FPS overlay on launch
+  --lang CODE                  UI language: auto, zh, zh-tw, ja, en (default: auto)
   --no-audio                   Disable game audio
   --d3d9-sm3, --no-code-cache  Compatibility switches; upstream CLI-only
   --width N, --height N        Initial window size in points (default: 960 by 600)
@@ -49,6 +51,7 @@ pub struct Playback {
     pub scaling: Scaling,
     pub volume: u8,
     pub toggle: bool,
+    pub show_fps: bool,
 }
 
 pub struct Game {
@@ -57,6 +60,7 @@ pub struct Game {
     pub icon: Option<PathBuf>,
     pub wine: PathBuf,
     pub title: String,
+    pub lang: Option<String>,
     pub width: u32,
     pub height: u32,
     pub playback: Playback,
@@ -128,6 +132,7 @@ pub fn parse(
     let mut prefix = None;
     let mut data = None;
     let mut title = None;
+    let mut lang = None;
     let mut codepage = None;
     let mut families = BTreeMap::new();
     let mut files = Vec::new();
@@ -140,6 +145,7 @@ pub fn parse(
         scaling: Scaling::Fit,
         volume: 100,
         toggle: false,
+        show_fps: false,
     };
 
     while let Some(arg) = args.next() {
@@ -205,6 +211,15 @@ pub fn parse(
                     .ok_or("--volume expects an integer from 0 to 100")?
             }
             "--fast-forward-toggle" => playback.toggle = true,
+            "--show-fps" => playback.show_fps = true,
+            "--lang" => {
+                let code = text()?;
+                lang = if code.eq_ignore_ascii_case("auto") {
+                    None
+                } else {
+                    Some(code)
+                };
+            }
             "--no-audio" => audio = false,
             "--d3d9-sm3" | "--no-code-cache" => {
                 eprintln!("hitode-player: {flag} has no public adv-shell setter and is ignored");
@@ -269,6 +284,7 @@ pub fn parse(
         icon,
         wine,
         title,
+        lang,
         width,
         height,
         playback,
@@ -329,6 +345,8 @@ mod tests {
         assert_eq!(g.playback.upscaler, Upscaler::Off);
         assert_eq!(g.playback.scaling, Scaling::Fit);
         assert!(!g.playback.toggle);
+        assert!(!g.playback.show_fps);
+        assert_eq!(g.lang, None);
         assert!(g.options.audio);
         assert_eq!(g.options.codepage, None);
     }
@@ -371,6 +389,9 @@ mod tests {
             "--volume",
             "0",
             "--fast-forward-toggle",
+            "--show-fps",
+            "--lang",
+            "zh-CN",
             "--no-audio",
             "--d3d9-sm3",
             "--no-code-cache",
@@ -392,7 +413,8 @@ mod tests {
             [('D', "Disc 1.iso".into()), ('E', "2.iso".into())]
         );
         assert_eq!(g.options.font_smoothing, Some(false));
-        assert!(!g.options.audio && g.playback.toggle);
+        assert!(!g.options.audio && g.playback.toggle && g.playback.show_fps);
+        assert_eq!(g.lang.as_deref(), Some("zh-CN"));
         assert_eq!((g.playback.volume, g.width, g.height), (0, 800, 480));
         assert_eq!(g.title, "Novel");
         assert_eq!(g.exe, std::path::absolute("a.exe").unwrap());
