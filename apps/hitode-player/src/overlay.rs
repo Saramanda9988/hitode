@@ -80,7 +80,11 @@ fn compute_frame_stats(intervals: &[f32], fallback_fps: f64) -> FrameStats {
     valid.sort_by(f64::total_cmp);
     let idx = ((valid.len() as f64) * 0.99).floor() as usize;
     let p99 = valid[idx.min(valid.len() - 1)];
-    let fps = if avg > 0.0 { 1000.0 / avg } else { fallback_fps };
+    let fps = if avg > 0.0 {
+        1000.0 / avg
+    } else {
+        fallback_fps
+    };
     FrameStats {
         fps,
         avg_ms: Some(avg),
@@ -375,17 +379,38 @@ impl PerfHudView {
         let white = NSColor::colorWithSRGBRed_green_blue_alpha(0.95, 0.95, 0.95, 1.0);
         let muted = NSColor::colorWithSRGBRed_green_blue_alpha(1.0, 1.0, 1.0, 0.62);
 
-        let compact = make_label(mtm, "0 FPS", 12.0, unsafe { NSFontWeightMedium }, &white, true);
+        let compact = make_label(
+            mtm,
+            "0 FPS",
+            12.0,
+            unsafe { NSFontWeightMedium },
+            &white,
+            true,
+        );
         compact.setAlignment(NSTextAlignment::Center);
         compact.setFrame(rect(4.0, 3.0, PERF_COMPACT_W - 8.0, 18.0));
         view.addSubview(&compact);
 
-        let big_fps = make_label(mtm, "0.0", 19.0, unsafe { NSFontWeightMedium }, &white, true);
+        let big_fps = make_label(
+            mtm,
+            "0.0",
+            19.0,
+            unsafe { NSFontWeightMedium },
+            &white,
+            true,
+        );
         big_fps.setFrame(top_rect(PERF_EXPANDED_H, 10.0, 7.0, 62.0, 24.0));
         big_fps.setHidden(true);
         view.addSubview(&big_fps);
 
-        let unit_fps = make_label(mtm, "fps", 11.0, unsafe { NSFontWeightRegular }, &muted, false);
+        let unit_fps = make_label(
+            mtm,
+            "fps",
+            11.0,
+            unsafe { NSFontWeightRegular },
+            &muted,
+            false,
+        );
         unit_fps.setFrame(top_rect(PERF_EXPANDED_H, 74.0, 14.0, 30.0, 15.0));
         unit_fps.setHidden(true);
         view.addSubview(&unit_fps);
@@ -402,18 +427,39 @@ impl PerfHudView {
         avg_name.setHidden(true);
         view.addSubview(&avg_name);
 
-        let avg_value = make_label(mtm, "– ms", 11.0, unsafe { NSFontWeightRegular }, &white, true);
+        let avg_value = make_label(
+            mtm,
+            "– ms",
+            11.0,
+            unsafe { NSFontWeightRegular },
+            &white,
+            true,
+        );
         avg_value.setAlignment(NSTextAlignment::Right);
         avg_value.setFrame(rect(88.0, 24.0, 74.0, 15.0));
         avg_value.setHidden(true);
         view.addSubview(&avg_value);
 
-        let p99_name = make_label(mtm, "p99", 11.0, unsafe { NSFontWeightRegular }, &muted, false);
+        let p99_name = make_label(
+            mtm,
+            "p99",
+            11.0,
+            unsafe { NSFontWeightRegular },
+            &muted,
+            false,
+        );
         p99_name.setFrame(rect(10.0, 7.0, 78.0, 15.0));
         p99_name.setHidden(true);
         view.addSubview(&p99_name);
 
-        let p99_value = make_label(mtm, "– ms", 11.0, unsafe { NSFontWeightRegular }, &white, true);
+        let p99_value = make_label(
+            mtm,
+            "– ms",
+            11.0,
+            unsafe { NSFontWeightRegular },
+            &white,
+            true,
+        );
         p99_value.setAlignment(NSTextAlignment::Right);
         p99_value.setFrame(rect(88.0, 7.0, 74.0, 15.0));
         p99_value.setHidden(true);
@@ -927,8 +973,9 @@ impl Controller {
             self.hide_quitting_bar();
             hud.text_bar.setHidden(true);
             let mins = self.ivars().started_at.elapsed().as_secs() / 60;
-            hud.session_label
-                .setStringValue(&NSString::from_str(&self.ivars().strings.session_minutes(mins)));
+            hud.session_label.setStringValue(&NSString::from_str(
+                &self.ivars().strings.session_minutes(mins),
+            ));
             if let Some(window) = self.ivars().view.window() {
                 let size = self.ivars().view.bounds().size;
                 let need_w = CARD_WIDTH + 32.0;
@@ -1016,11 +1063,12 @@ impl Controller {
         self.ivars().force_ask.set(ask);
         let hud = self.hud();
         let s = self.ivars().strings;
-        hud.quitting_label.setStringValue(&NSString::from_str(if ask {
-            s.force_quit_confirm
-        } else {
-            s.confirm_exit_in_game
-        }));
+        hud.quitting_label
+            .setStringValue(&NSString::from_str(if ask {
+                s.force_quit_confirm
+            } else {
+                s.confirm_exit_in_game
+            }));
         hud.quitting_secondary.setTitle(&NSString::from_str(if ask {
             s.cancel
         } else {
@@ -1237,10 +1285,11 @@ impl Controller {
     ) -> Option<Retained<NSTitlebarAccessoryViewController>> {
         let mtm = self.mtm();
         let s = self.ivars().strings;
-        let button = if let Some(image) = NSImage::imageWithSystemSymbolName_accessibilityDescription(
-            &NSString::from_str("pause.fill"),
-            Some(&NSString::from_str(s.pause)),
-        ) {
+        let button = if let Some(image) =
+            NSImage::imageWithSystemSymbolName_accessibilityDescription(
+                &NSString::from_str("pause.fill"),
+                Some(&NSString::from_str(s.pause)),
+            ) {
             unsafe {
                 NSButton::buttonWithImage_target_action(
                     &image,
@@ -1718,7 +1767,13 @@ impl Controller {
         let cmd = NSEventModifierFlags::Command;
 
         let app = submenu(main, "Hitode Player", mtm);
-        self.item(&app, s.menu_pause_resume, ".", cmd, sel!(playerTogglePause:));
+        self.item(
+            &app,
+            s.menu_pause_resume,
+            ".",
+            cmd,
+            sel!(playerTogglePause:),
+        );
         app.addItem(&NSMenuItem::separatorItem(mtm));
         self.item(&app, s.quit_game, "q", cmd, sel!(playerQuit:));
         self.item(
