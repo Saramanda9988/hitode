@@ -552,9 +552,24 @@ define_class!(
             false
         }
 
+        #[unsafe(method(windowDidBecomeKey:))]
+        fn became_key(&self, _sender: &objc2_foundation::NSNotification) {
+            self.restore_focus();
+        }
+
         #[unsafe(method(windowDidResignKey:))]
         fn resigned(&self, _sender: &objc2_foundation::NSNotification) {
             self.ivars().session.resign_key();
+        }
+
+        #[unsafe(method(windowDidEnterFullScreen:))]
+        fn entered_fullscreen(&self, _sender: &objc2_foundation::NSNotification) {
+            self.restore_focus();
+        }
+
+        #[unsafe(method(windowDidExitFullScreen:))]
+        fn exited_fullscreen(&self, _sender: &objc2_foundation::NSNotification) {
+            self.restore_focus();
         }
     }
 
@@ -564,6 +579,15 @@ define_class!(
             self.close_game();
             // Keep accepting close gestures. The completion callback ends app.run().
             NSApplicationTerminateReply::TerminateCancel
+        }
+
+        #[unsafe(method(applicationDidBecomeActive:))]
+        fn became_active(&self, _sender: &objc2_foundation::NSNotification) {
+            if let Some(window) = self.ivars().view.window()
+                && window.isKeyWindow()
+            {
+                self.restore_focus();
+            }
         }
     }
 
@@ -871,6 +895,26 @@ impl Controller {
         let view = &self.ivars().view;
         if let Some(window) = view.window() {
             window.makeFirstResponder(Some(view));
+        }
+    }
+
+    fn restore_focus(&self) {
+        let Some(window) = self.ivars().view.window() else {
+            return;
+        };
+        if window.attachedSheet().is_some() {
+            return;
+        }
+        let Some(hud) = self.ivars().hud.get() else {
+            self.focus_game();
+            return;
+        };
+        if self.ivars().modal.get() != ModalView::Closed {
+            window.makeFirstResponder(Some(&*hud.scrim));
+        } else if !hud.text_bar.isHidden() {
+            window.makeFirstResponder(Some(&*hud.text_input));
+        } else {
+            self.focus_game();
         }
     }
 
@@ -1216,6 +1260,7 @@ impl Controller {
             }
         };
         button.setBordered(false);
+        button.setRefusesFirstResponder(true);
         button.setFrame(rect(0.0, 0.0, 40.0, 28.0));
         button.setToolTip(Some(&NSString::from_str(s.pause_tooltip)));
         let accessory = NSTitlebarAccessoryViewController::new(mtm);
