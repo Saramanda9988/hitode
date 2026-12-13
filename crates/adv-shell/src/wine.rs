@@ -424,6 +424,7 @@ fn session_options(options: &Options) -> SessionOptions {
         font_files: options.font_files.clone(),
         cdroms: options.cdroms.clone(),
         install_dir: options.install_dir.clone(),
+        main_arguments: options.main_arguments.clone(),
         program: options.program.as_ref().map(|program| Program {
             arguments: program.arguments.clone(),
             output: options
@@ -612,7 +613,7 @@ pub(super) fn run_execution(
         pacer: Some(pacer),
     };
     let debugger = super::debug::start(options, true, wake.clone(), debug_display);
-    let ((exit_code, summary, pending_saves), registry) =
+    let ((exit_code, summary, pending_saves, missing_fonts), registry) =
         watching_registry::<_, RunError>(environment, options, dist, |environment| {
             let session = start(environment, options, dist, wake.clone(), &keys, host)
                 .map_err(|e| RunError::from_message(e, started.elapsed()))?;
@@ -627,8 +628,9 @@ pub(super) fn run_execution(
                 started,
             )?;
             let pending_saves = session.take_save_journal();
+            let missing_fonts = session.unresolved_fonts();
             drop(session);
-            Ok((exit_code, summary, pending_saves))
+            Ok((exit_code, summary, pending_saves, missing_fonts))
         })?;
     let saves =
         pending_saves.and_then(|pending| settle_saves(environment, options, dist, &pending));
@@ -637,6 +639,7 @@ pub(super) fn run_execution(
         summary,
         registry,
         saves,
+        missing_fonts,
     })
 }
 
@@ -1179,7 +1182,13 @@ fn drive(
     let result = (|| -> Result<(), String> {
         'run: loop {
             wake.clear_frontend();
-            if worker.as_ref().is_some_and(frontend::Worker::stopped) {
+            if let Some(worker) = worker.as_ref().filter(|w| w.stopped()) {
+                // A force close from the UI ends the run as the window
+                // event does; any other stop leaves the guest stranded.
+                if worker.force_closed() {
+                    user_force_closed = true;
+                    break 'run;
+                }
                 return Err("UI stopped while the guest was running".into());
             }
             sequencer.advance(
@@ -1366,6 +1375,15 @@ fn drive(
                     }
                     window::Event::Menu(event) => {
                         session.menu_event(event);
+                    }
+                    #[cfg(target_os = "macos")]
+                    window::Event::PopupMouseButtons { window, pressed } => {
+                        session.release_mouse_buttons(window, pressed)?;
+                        for key in [1, 2, 4] {
+                            if pressed & key == 0 && keys.get(key) != 0 {
+                                keys.set(key, false);
+                            }
+                        }
                     }
                     window::Event::Dialog(event) => {
                         session.dialog_event(event);

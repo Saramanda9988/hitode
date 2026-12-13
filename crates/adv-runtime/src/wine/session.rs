@@ -11,7 +11,9 @@ mod debug;
 mod files;
 mod fonts;
 mod host;
+mod hotpatch;
 mod installed;
+mod locale;
 mod probes;
 mod registry;
 pub mod saves;
@@ -26,6 +28,7 @@ pub use debug::{
     RawDiagnostics, RawThreadSnapshot, current_stack_addresses, decode_fault_insn,
     guest_stack_addresses,
 };
+pub use fonts::{game_fonts, prefix_fonts};
 pub use host::Host;
 pub use installed::Installed;
 pub use probes::TextProbe;
@@ -102,6 +105,8 @@ pub struct SessionOptions {
     pub font_files: Vec<PathBuf>,
     pub cdroms: Vec<(char, PathBuf)>,
     pub install_dir: Option<PathBuf>,
+    /// The command line after the game executable when it starts normally.
+    pub main_arguments: String,
     /// Started instead of [`Config::exe`], on the same drives and prefix.
     pub program: Option<Program>,
     /// Host files the guest reads with these contents instead; the files
@@ -184,6 +189,7 @@ pub struct Session {
     shared: Shared,
     settings: Settings,
     fonts: fonts::Fonts,
+    regional: locale::RegionalState,
     finished: Option<u32>,
     idle: BTreeMap<i32, Option<u64>>,
     foreground: i32,
@@ -192,10 +198,18 @@ pub struct Session {
     delivered: u64,
     retired_debug: [u64; 8],
     retired_boundaries: adv_nt::counters::Boundaries,
+    /// The unresolved font families of processes that exited.
+    retired_fonts: std::collections::BTreeSet<String>,
 }
 
 impl Drop for Session {
     fn drop(&mut self) {
+        if let Err(error) = self
+            .regional
+            .restore(&self.shared, &mut self.machine.sys.clock)
+        {
+            eprintln!("{error}");
+        }
         if let Err(error) = self.fonts.restore(&mut self.machine) {
             eprintln!("{error}");
         }
@@ -216,6 +230,8 @@ struct Settings {
     jit: bool,
     ntdll: Vec<u8>,
     apisets: Vec<u8>,
+    /// The exports the family maps with NOP hot-patch slack (WINE-SRC-6).
+    hotpatch: adv_nt::hotpatch::Choice,
 }
 
 /// Wine's Unix side, then the graphics fronts and the user driver.
@@ -585,6 +601,7 @@ fn new_machine(
         &mut machine,
         adv_device::text::Text::with_font_directories(&[]),
         config.locale,
+        Default::default(),
     );
     Ok(machine)
 }
@@ -850,7 +867,7 @@ impl Session {
             &audio,
         )?;
 
-        let mut fonts = host.fonts.prepare(&config, &drive, options)?;
+        let mut fonts = host.fonts.prepare(&config, &prefix, &drive, options)?;
         let config = process_config;
         let mut machine = new_machine(&config, &drive, clock, &wake, &audio)?;
         machine.ext.insert(prepared.mounts);
@@ -865,6 +882,8 @@ impl Session {
         machine.ext.insert(milestones.clone());
         machine.ext.get_mut::<SurfaceStore>().milestones = Some(milestones.clone());
         prepare(&mut machine)?;
+        let hotpatch = hotpatch::load(&prefix, prepared.host_image.as_deref());
+        machine.ext.insert(hotpatch.clone());
         // A program's output replaces the game's; its input reads what it is
         // given, or nothing.
         let output = options.program.as_ref().and_then(|program| program.output);
@@ -902,11 +921,14 @@ impl Session {
             Box::new(shared.clone()),
         )
         .map_err(|e| e.to_string())?;
+        let mut regional = locale::RegionalState::new(config.locale);
         let configured = fonts
             .install(&mut machine)
             .and_then(|_| fonts.apply(&mut machine))
+            .and_then(|_| regional.apply(&mut machine))
             .and_then(|_| super::xaudio2::activate(&mut machine, started.main));
         if let Err(error) = configured {
+            let _ = regional.restore(&shared, &mut machine.sys.clock);
             fonts.restore(&mut machine)?;
             return Err(error);
         }
@@ -945,12 +967,14 @@ impl Session {
             audio,
             metrics: ControlMetrics::default(),
             fonts,
+            regional,
             foreground: shared.id.get(),
             schedule_cursor: shared.id.get(),
             next_process: None,
             delivered: 0,
             retired_debug: [0; 8],
             retired_boundaries: Default::default(),
+            retired_fonts: Default::default(),
             shared,
             finished: None,
             idle: BTreeMap::new(),
@@ -967,6 +991,7 @@ impl Session {
                 jit: config.jit,
                 ntdll,
                 apisets,
+                hotpatch,
             },
         })
     }
@@ -1087,6 +1112,16 @@ impl Session {
             match result {
                 SliceResult::Complete(RunResult::Exited(code)) => {
                     self.machine.ext.get::<process::Children>().exited();
+                    // A process that crashed for its hot-patch slack hands
+                    // the session to its copy (WINE-SRC-6).
+                    let respawned = adv_nt::hotpatch::respawned(&self.machine.ext);
+                    if respawned
+                        && let Some(exe) = &self.settings.exe
+                        && let Err(error) =
+                            hotpatch::save(&self.settings.prefix, exe, &self.settings.hotpatch)
+                    {
+                        log::warn!("hot-patch slack: {error}");
+                    }
                     if !self.audio.remove_owner(self.machine.sys.pid) {
                         return Stop::Failed("audio command limit".into());
                     }
@@ -1098,7 +1133,7 @@ impl Session {
                         .parked
                         .values()
                         .any(|m| project::view(&m.ext).windows.iter().any(|w| w.visible));
-                    if shown && !visible {
+                    if shown && !visible && !respawned {
                         for machine in self.shared.driver.borrow().parked.values() {
                             let counts = debug::counters(machine);
                             for (total, count) in self.retired_debug.iter_mut().zip(counts) {
@@ -1107,6 +1142,7 @@ impl Session {
                             self.retired_boundaries
                                 .merge(&adv_nt::counters::Boundaries::of(&machine.ext));
                             debug::merge_api_diagnostics(machine, &mut self.stub_gaps.borrow_mut());
+                            debug::merge_unresolved_fonts(machine, &mut self.retired_fonts);
                         }
                         self.shared.driver.borrow_mut().parked.clear();
                         self.finished = Some(code);
@@ -1132,6 +1168,7 @@ impl Session {
                         self.retired_boundaries
                             .merge(&adv_nt::counters::Boundaries::of(&retired.ext));
                         debug::merge_api_diagnostics(&retired, &mut self.stub_gaps.borrow_mut());
+                        debug::merge_unresolved_fonts(&retired, &mut self.retired_fonts);
                         drop(retired);
                         self.idle.remove(&id);
                         // Closing the exited process's channels signals waiters in the server.
@@ -1413,6 +1450,7 @@ impl Session {
                 .set_deferred_presentation(true)?;
             machine.ext.insert(self.milestones.clone());
             machine.ext.get_mut::<SurfaceStore>().milestones = Some(self.milestones.clone());
+            machine.ext.insert(c.hotpatch.clone());
             let mut progress = shared.clone();
             let (connection, registered) = adv_nt::server::Connection::from_socket(
                 child.socket,
@@ -1633,6 +1671,14 @@ impl Session {
     pub fn release_input(&mut self) -> usize {
         let released = adv_drv::user::input::release(&mut self.machine.ext);
         if self.poke().is_ok() { released } else { 0 }
+    }
+
+    /// Deliver releases consumed by the host popup before answering it.
+    pub fn release_mouse_buttons(&mut self, popup: u32, pressed: u32) -> Result<(), String> {
+        if adv_drv::user::input::release_mouse_buttons(&mut self.machine.ext, popup, pressed)? {
+            self.poke()?;
+        }
+        Ok(())
     }
 
     /// Ask the presented window to close.

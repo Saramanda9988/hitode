@@ -58,7 +58,7 @@ fn copy_parameters_preserve_effect_and_reject_multibuffer_or_multisample() {
                 BackBufferCount: count,
                 ..parameters()
             };
-            let output = normalize(&env, input, 0).unwrap();
+            let output = normalize(&env, input, 0, None).unwrap();
             assert_eq!(output.SwapEffect, 3);
             assert_eq!(output.BackBufferCount, 1);
             assert_eq!(output.Flags, 1);
@@ -75,7 +75,7 @@ fn copy_parameters_preserve_effect_and_reject_multibuffer_or_multisample() {
             ..parameters()
         },
     ] {
-        assert_eq!(normalize(&env, input, 0), Err(INVALID));
+        assert_eq!(normalize(&env, input, 0, None), Err(INVALID));
     }
     assert_eq!(
         normalize(
@@ -84,7 +84,8 @@ fn copy_parameters_preserve_effect_and_reject_multibuffer_or_multisample() {
                 SwapEffect: 2,
                 ..parameters()
             },
-            0
+            0,
+            None,
         ),
         Err(UNAVAILABLE)
     );
@@ -98,12 +99,12 @@ fn profile_can_withhold_copy_but_keeps_discard() {
     assert!(machine.ext.get::<State>().copy);
     machine.ext.get_mut::<State>().copy = false;
     let env = env(&mut machine);
-    assert_eq!(normalize(&env, parameters(), 0), Err(UNAVAILABLE));
+    assert_eq!(normalize(&env, parameters(), 0, None), Err(UNAVAILABLE));
     let discard = D3DPRESENT_PARAMETERS {
         SwapEffect: 1,
         ..parameters()
     };
-    assert_eq!(normalize(&env, discard, 0).unwrap().SwapEffect, 1);
+    assert_eq!(normalize(&env, discard, 0, None).unwrap().SwapEffect, 1);
     let reason = presentation_unavailable(parameters(), false).unwrap();
     assert!(reason.contains("SwapEffect=0x3 (3)"), "{reason}");
 }
@@ -112,7 +113,13 @@ fn profile_can_withhold_copy_but_keeps_discard() {
 fn unavailable_creation_reports_requested_fields_and_absent_gpu_without_publication() {
     let mut machine = super::super::tests::machine();
     let mut env = env(&mut machine);
-    let (factory, id) = object(&mut env, "IDirect3D9", IID_FACTORY, Payload::Factory).unwrap();
+    let (factory, id) = object(
+        &mut env,
+        "IDirect3D9",
+        IID_FACTORY,
+        Payload::Factory(Dialect::D3D9),
+    )
+    .unwrap();
     let input = D3DPRESENT_PARAMETERS {
         SwapEffect: 2,
         BackBufferCount: 4,
@@ -504,7 +511,13 @@ fn copy_create_present_retains_pixels_and_reset_retains_effect_using_one_gpu() {
     let mut machine = super::super::tests::machine();
     let mut env = env(&mut machine);
     install_surfaces(&mut env);
-    let (factory, _) = object(&mut env, "IDirect3D9", IID_FACTORY, Payload::Factory).unwrap();
+    let (factory, _) = object(
+        &mut env,
+        "IDirect3D9",
+        IID_FACTORY,
+        Payload::Factory(Dialect::D3D9),
+    )
+    .unwrap();
     let aliases = env.sys.objects.alias_count(com(&env).namespace());
     let input = packet(&mut env, parameters());
     let output = packet(&mut env, 0u32);
@@ -687,7 +700,13 @@ fn partial_copy_preserves_front_pixels_back_buffer_and_prior_snapshots() {
     let mut machine = super::super::tests::machine();
     let mut env = env(&mut machine);
     install_surfaces(&mut env);
-    let (factory, _) = object(&mut env, "IDirect3D9", IID_FACTORY, Payload::Factory).unwrap();
+    let (factory, _) = object(
+        &mut env,
+        "IDirect3D9",
+        IID_FACTORY,
+        Payload::Factory(Dialect::D3D9),
+    )
+    .unwrap();
     let input = packet(&mut env, parameters());
     let output = packet(&mut env, 0u32);
     assert!(matches!(
@@ -914,7 +933,13 @@ fn copy_present_uses_published_front_surface_for_visible_pacing() {
             Some(base == Some(surface))
         };
     }
-    let (factory, _) = object(&mut env, "IDirect3D9", IID_FACTORY, Payload::Factory).unwrap();
+    let (factory, _) = object(
+        &mut env,
+        "IDirect3D9",
+        IID_FACTORY,
+        Payload::Factory(Dialect::D3D9),
+    )
+    .unwrap();
     let mut p = parameters();
     p.PresentationInterval = 0;
     let input = packet(&mut env, p);

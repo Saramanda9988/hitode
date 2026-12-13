@@ -133,7 +133,7 @@ fn prepare_android_display(
                     Err(adv_display::compositor::Error::SurfaceLost) => {
                         (Box::new(PendingCompositor(caps)), None)
                     }
-                    Err(error) => return Ok(Err(format!("SurfaceControl: {error:?}"))),
+                    Err(error) => return Ok(Err(format!("display surface: {error}"))),
                 },
                 None => (Box::new(PendingCompositor(caps)), None),
             };
@@ -356,6 +356,7 @@ impl Session {
                             summary: Default::default(),
                             registry: None,
                             saves: None,
+                            missing_fonts: Vec::new(),
                         });
                     }
                     let (startup, mut display_ui, built_window) = prepare_android_display(
@@ -382,6 +383,7 @@ impl Session {
                             summary: Default::default(),
                             registry: None,
                             saves: None,
+                            missing_fonts: Vec::new(),
                         });
                     }
                 }

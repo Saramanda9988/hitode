@@ -1,6 +1,7 @@
 import { playback } from "./playback";
 import { gameFilter } from "./upscaling.svelte";
 import { call } from "./bridge";
+import { loadGameSetup } from "./fake-settings";
 import { pickStorageFolder, takePreparedFolder, type FolderPickOptions } from "./storage";
 
 export type Codepage = 932 | 936 | 950;
@@ -64,7 +65,7 @@ export interface RunSummary {
   api_gaps?: import("./report").ReportApiGaps | null;
 }
 export type GameFinished =
-  | { gameId: string; exitCode: number; summary: RunSummary; registry?: RegistryImportResult }
+  | { gameId: string; exitCode: number; summary: RunSummary; registry?: RegistryImportResult; missingFonts?: string[] }
   | { gameId: string; error: string; summary: RunSummary };
 
 export async function libraryPickFolder(options?: FolderPickOptions): Promise<string | null> {
@@ -126,7 +127,8 @@ export function scriptInput(line: string): Promise<void> {
   return call("script_input", { line }, undefined);
 }
 export function startGame(id: string, exe?: string): Promise<void> {
-  return call("start_game", { id, filter: gameFilter(id), playback: playback(id, exe) }, undefined);
+  const launchArguments = exe ? undefined : loadGameSetup(id, 932).launchArguments;
+  return call("start_game", { id, filter: gameFilter(id), playback: { ...playback(id, exe), launchArguments } }, undefined);
 }
 /** Pause or resume the running game, e.g. while the pause menu or report page is open. */
 export function pauseGame(paused: boolean): Promise<void> {

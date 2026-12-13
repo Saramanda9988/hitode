@@ -16,6 +16,7 @@ This spec covers the Win32 state the shared crates still own: image rebasing, he
 ### WIN32-OBJECT-4 Large heaps
 
 **Rule**: Heap, RTL, CRT, Global, and Local allocation MUST share storage. Large blocks MUST start zeroed without ZERO_MEMORY, retire their mapping on release, and zero an enlarged moving-realloc tail. Moving realloc MUST preserve prior bytes, and blocks up to 16 KiB MUST NOT expose bytes another size freed.
+A grown arena MUST fit as many whole blocks of the requested size as the normal arena capacity allows, before rounding to the allocation granularity.
 **Verification**: Test
 
 ### WIN32-OBJECT-5 Persistent storage
@@ -78,6 +79,12 @@ with a nonempty buffer fails without writing metrics or payload.
 ### WIN32-GDI-15 Memory fonts
 
 **Rule**: AddFontMemResourceEx MUST register a copy as a process-private, non-enumerable resource, report its face count, and return a distinct handle. RemoveFontMemResourceEx MUST release only that registration. Process cleanup MUST release remaining memory fonts.
+**Verification**: Test
+
+### WIN32-GDI-19 Session font resources
+
+**Rule**: A font file added without `FR_PRIVATE` MUST be visible to every process of the session. It MUST stay visible until its last removal from any process or the session ends. A file added with `FR_PRIVATE` MUST remain private to its process and MUST take priority over a session file of the same family.
+A process whose own resources are full when a session file is added MUST see it once it frees one.
 **Verification**: Test
 
 ### WIN32-GDI-17 Vertical glyph advances

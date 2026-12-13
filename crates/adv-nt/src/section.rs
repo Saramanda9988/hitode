@@ -710,6 +710,7 @@ pub fn unmap_view(env: &mut Env<'_>, args: &[u32]) -> Outcome {
         }
         unixlib::forget_image(env, base);
         crate::identity::forget_image(env.ext, base);
+        crate::hotpatch::forget(env.ext.get_or_default(), base);
         Ok(())
     })())
 }
@@ -815,23 +816,24 @@ fn map_image_at(env: &mut Env<'_>, mapping: u32, requested_base: u32) -> Result<
     } else {
         memory::find_free(&env.sys.vm, size, false).ok_or(status::NO_MEMORY)?
     };
-    // A further view of an image at its shared base keeps that base in its
-    // headers and fixups. An image displaced by other memory is relocated
-    // where it lands now, since its code is bound below and the loader must
-    // not patch it again.
+    // The loader fixes up legacy images when it loads them. A raw section
+    // view of one still has its original fixups and preferred ImageBase.
+    // For dynamically relocated images, a further view keeps the shared
+    // base, and an image displaced by other memory uses its actual base.
     let further_view = env
         .ext
         .try_get::<crate::identity::Images>()
         .and_then(|images| images.0.get(&preferred))
         .is_some_and(|module| path.is_some() && module.path == path);
     let target = if further_view { preferred } else { base };
-    if target != pe.image_base {
+    if target != pe.image_base && info.image_flags & IMAGE_DYNAMICALLY_RELOCATED != 0 {
         pe.rebase(target)
             .map_err(|_| status::INVALID_IMAGE_FORMAT)?;
     }
     let memory = env.ext.get_or_default::<Memory>();
     image::map(env.cpu, &mut env.sys.vm, memory, &pe, base)
         .map_err(|error| Error::Unsupported(format!("mapping image: {error}")))?;
+    crate::hotpatch::register(env.cpu, env.ext, base, &file, &pe);
 
     let mut request = MapImageViewRequest {
         mapping,
@@ -1077,6 +1079,7 @@ pub fn unmap_view_ex(env: &mut Env<'_>, args: &[u32]) -> Outcome {
         let (reply, _) = server::request(env, &mut request, &[], &mut [])?;
         status::check(reply.header.error)?;
         memory::preserve_view(env, base);
+        crate::hotpatch::forget(env.ext.get_or_default(), base);
         Ok(())
     })())
 }

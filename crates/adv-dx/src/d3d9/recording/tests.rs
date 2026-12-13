@@ -630,7 +630,7 @@ fn fixed_key_cache_tracks_setters_stateblock_apply_and_reset_between_draws() {
 // spec: GFX-REC-2
 #[test]
 fn fingerprints_cover_every_fixed_and_raster_field_including_float_bits() {
-    let fixed = fixed::state_map::defaults(16, 12);
+    let fixed = fixed::state_map::defaults(Dialect::D3D9, 16, 12);
     let original = fixed.fingerprint();
     macro_rules! fixed_change {
         ($body:expr) => {{
@@ -2169,7 +2169,7 @@ fn large_texture_probe_gates_full_hashing_and_preserves_frame_elimination() {
 fn offscreen_tile_diff_propagates_partial_damage_through_stretch_and_copy_present() {
     let mut f = fixture();
     // Resize window + backbuffer to 256x128 so 8x8 damage cells can distinguish partial vs whole.
-    f.m.ext.get_mut::<State>().provider.window = |_, _, _| Some((256, 128));
+    f.m.ext.get_mut::<State>().provider.window = |_, _, _, _| Some((256, 128));
     let params = D3DPRESENT_PARAMETERS {
         BackBufferWidth: 256,
         BackBufferHeight: 128,

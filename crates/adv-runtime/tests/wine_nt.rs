@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use adv_runtime::wine::session::{Config, Session, Stop};
+use adv_runtime::wine::session::{Config, Host, Session, SessionOptions, Stop};
 
 #[allow(dead_code)]
 mod wine {
@@ -245,7 +245,7 @@ fn j_file() {
     );
 }
 
-// spec: NT-SEC-1, NT-SEC-2, NT-SEC-3, WINE-SYS-11, WINE-SES-1
+// spec: NT-SEC-1, NT-SEC-2, NT-SEC-3, NT-SEC-4, WINE-SYS-11, WINE-SES-1
 #[test]
 fn k_security() {
     let Some((stop, text)) = probe("k_security", "nt_security.exe", |_, _| {}) else {
@@ -265,6 +265,8 @@ fn k_security() {
         "token_elevation_type",
         "token_session_id",
         "token_elevation_short",
+        "token_integrity_short",
+        "token_integrity",
         "open_thread_empty",
         "set_thread_token",
         "open_thread",
@@ -346,6 +348,7 @@ fn m_system() {
         ": ok",
         &[
             "displaced-image-base",
+            "legacy-image-base",
             "restore-unprotected-thunk",
             "nx-processor-feature",
             "hook-five-bytes",
@@ -386,6 +389,86 @@ fn m_system() {
             "debug-wait-timeout",
         ],
     );
+}
+
+// spec: WINE-SRC-6
+#[test]
+fn crashes_from_refused_slack_rerun_with_nop_slack() {
+    const TEST: &str = "crashes_from_refused_slack_rerun_with_nop_slack";
+    if std::env::var_os("ADV_NT_PROBE_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", TEST, "--nocapture"])
+            .env("ADV_NT_PROBE_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let Some(wine::Wine { dist, probes }) = wine::wine() else {
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("adv-nt-{TEST}-{}", std::process::id()));
+    let game = root.join("game");
+    std::fs::create_dir_all(&game).unwrap();
+    let exe = game.join("hotpatch.exe");
+    std::fs::copy(probes.join("hotpatch.exe"), &exe).unwrap();
+    let prefix = root.join("session");
+    // Sessions on one prefix share its server.
+    let mut host = Host::default();
+    // How each run stopped within `seconds`, and how many processes it ran.
+    let mut run = |arguments: &str, seconds| {
+        let config = Config {
+            dist: &dist,
+            prefix: &prefix,
+            drive: None,
+            locale: 0x409,
+            fonts: "",
+            exe: Some(&exe),
+            width: 640,
+            height: 480,
+            jit: true,
+            debug: "",
+            stdout: None,
+        };
+        let options = SessionOptions {
+            main_arguments: arguments.into(),
+            ..SessionOptions::default()
+        };
+        let wake = adv_sync::WakeEvent::new().unwrap();
+        let mut session = host.start(&config, wake, &options, |_| Ok(())).unwrap();
+        let stop = session.run(Instant::now() + Duration::from_secs(seconds));
+        (stop, session.processes_spawned)
+    };
+    let chosen = || std::fs::read_to_string(prefix.join(".hitode-hotpatch")).unwrap_or_default();
+
+    // The NOP-only hook refuses INT3 and the process crashes: its copy maps
+    // NOP slack for the two exports it read and left, and nothing else.
+    let (stop, processes) = run("strict", 60);
+    assert!(matches!(stop, Stop::Exited(0)), "{stop:?}");
+    assert_eq!(processes, 2);
+    let game_path = exe.to_string_lossy();
+    assert_eq!(
+        chosen(),
+        format!("{game_path}\tgdi32.dll!CreateFontA\n{game_path}\tgdi32.dll!TextOutA\n")
+    );
+    // Later runs of the game start with that slack.
+    let (stop, processes) = run("strict", 60);
+    assert!(matches!(stop, Stop::Exited(0)), "{stop:?}");
+    assert_eq!(processes, 1);
+    // A crash that read no slack, or only slack its hook patched, goes on
+    // to the AeDebug debugger as before, and chooses nothing.
+    let before = chosen();
+    for arguments in ["plain", "accepting"] {
+        let (stop, _) = run(arguments, 10);
+        assert!(!matches!(stop, Stop::Exited(0)), "{arguments}: {stop:?}");
+        assert_eq!(chosen(), before, "{arguments}");
+    }
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 // spec: WINE-SYS-4, PROC-ISO-1, PROC-HANDLE-1, PROC-CREATE-2, PROC-MEM-1, SRV-SYNC-3, A64-MEM-13
@@ -453,6 +536,30 @@ fn children() {
             "terminate_child",
             "terminated_wait",
             "terminated_exit",
+        ],
+    );
+}
+
+// spec: WINE-GFX-5
+#[test]
+fn the_desktop_answers_while_the_process_waits() {
+    let Some((stop, text)) = probe(
+        "the_desktop_answers_while_the_process_waits",
+        "desktop_owner.exe",
+        |_, _| {},
+    ) else {
+        return;
+    };
+    assert!(matches!(stop, Stop::Exited(0)), "{stop:?}: {text}");
+    assert_checks(
+        &text,
+        "=ok",
+        &[
+            "loader_lock_desktop",
+            "desktop_thread",
+            "sleep_wait",
+            "blocking_wait",
+            "sleep_no_dispatch",
         ],
     );
 }
@@ -526,6 +633,55 @@ fn heap_blocks_shrink_in_place() {
     );
 }
 
+// spec: WINE-SYS-17
+#[test]
+fn loader_reads_counted_names() {
+    let Some((stop, text)) = probe(
+        "loader_reads_counted_names",
+        "ldr_counted_names.exe",
+        |_, _| {},
+    ) else {
+        return;
+    };
+    assert!(matches!(stop, Stop::Exited(0)), "{stop:?}: {text}");
+    assert_checks(
+        &text,
+        "=ok",
+        &[
+            "load_trailing",
+            "load_short_ext",
+            "load_embedded_nul",
+            "load_odd_length",
+            "load_empty",
+            "handle_trailing",
+            "handle_short_ext",
+            "handle_ex_trailing",
+            "handle_embedded_nul",
+            "handle_ex_embedded_nul",
+            "handle_odd_length",
+            "handle_empty",
+            "proc_prefix",
+            "proc_trailing",
+            "proc_embedded_nul",
+            "proc_empty",
+            "proc_empty_terminated",
+            "proc_missing",
+            "proc_missing_ordinal",
+            "proc_no_exports",
+            "proc_no_exports_ordinal",
+            "proc_error_name",
+            "proc_error_ordinal",
+            "directory_trailing",
+            "directory_embedded_nul",
+            "directory_odd_length",
+            "load_unterminated",
+            "handle_unterminated",
+            "proc_unterminated",
+            "directory_unterminated",
+        ],
+    );
+}
+
 // spec: PROC-CLOCK-1, PROC-CLOCK-2
 #[test]
 fn time_skip_respects_external_waits_and_process_families() {
@@ -570,5 +726,82 @@ fn thread_control_with_time_skip() {
     assert_eq!(
         text.lines().collect::<Vec<_>>(),
         ["ticked=1 suspended=0 frozen=1 resumed=1 ran=1 joined=0 code=3 waited=0 waiter=4"]
+    );
+}
+
+fn probe_reg_create_key(test: &str, jit: bool) {
+    if std::env::var_os("ADV_NT_PROBE_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test, "--nocapture"])
+            .env("ADV_NT_PROBE_CHILD", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        return;
+    }
+    let Some(wine::Wine { dist, probes }) = wine::wine() else {
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("adv-nt-{test}-{}", std::process::id()));
+    let game = root.join("game");
+    std::fs::create_dir_all(&game).unwrap();
+    std::fs::copy(
+        probes.join("reg_create_key.exe"),
+        game.join("reg_create_key.exe"),
+    )
+    .unwrap();
+    let stdout = std::fs::File::create(root.join("stdout")).unwrap();
+    let config = Config {
+        dist: &dist,
+        prefix: &root.join("session"),
+        drive: None,
+        locale: 0x409,
+        fonts: "",
+        exe: Some(&game.join("reg_create_key.exe")),
+        width: 640,
+        height: 480,
+        jit,
+        debug: "",
+        stdout: Some(std::os::fd::AsRawFd::as_raw_fd(&stdout)),
+    };
+    let wake = adv_sync::WakeEvent::new().unwrap();
+    let mut session = Session::start(&config, wake, |_| Ok(())).unwrap();
+    let stop = session.run(Instant::now() + Duration::from_secs(60));
+    drop(session);
+    drop(stdout);
+    let text = std::fs::read_to_string(root.join("stdout")).unwrap();
+    std::fs::remove_dir_all(&root).unwrap();
+    assert!(matches!(stop, Stop::Exited(0)), "{stop:?}: {text}");
+    assert_checks(
+        &text,
+        "=ok",
+        &[
+            "nested_create",
+            "hook_installed",
+            "single_component",
+            "trailing_slash",
+            "multi_component",
+            "normal_after",
+        ],
+    );
+}
+
+// spec: NAT-BODY-21
+#[test]
+fn reg_create_key_guards_single_component_not_found_jit() {
+    probe_reg_create_key("reg_create_key_guards_single_component_not_found_jit", true);
+}
+
+// spec: NAT-BODY-21
+#[test]
+fn reg_create_key_guards_single_component_not_found_interpreter() {
+    probe_reg_create_key(
+        "reg_create_key_guards_single_component_not_found_interpreter",
+        false,
     );
 }
