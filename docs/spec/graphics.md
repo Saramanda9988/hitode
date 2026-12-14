@@ -179,6 +179,20 @@ A Flip of a chain with a recorded target presents. So does a Blt or BltFast of a
 Draw identities change with every CPU write to sampled textures and their mip levels. A frame repeating the previous one skips execution once every chain image holds it. A Flip then also skips the exchange and publication.
 Damage is unknown when a Flip frame does not begin by overwriting its whole target, or writes another chain member. It is also unknown after a CPU write to a surface with damage history or to a chain member.
 
+## Direct3D 9 factory
+
+### GFX-D3D9-1 SDK version and debug flag
+
+**Rule**: `Direct3DCreate9` MUST accept SDK versions 31 and 32, with or without the `D3D_DEBUG_INFO` bit `0x80000000`. It MUST reject all other values.
+**Verification**: Test
+**Basis**: Windows SDK `d3d9.h` defines debug SDK versions as 31 or 32 with bit `0x80000000` set.
+
+### GFX-D3D9-2 Flip presentation
+
+**Rule**: `CreateDevice` MUST accept FLIP and DISCARD for the implemented windowed swap chain, and COPY only when its profile is installed. A successful FLIP `Present` MUST rotate the front and back buffers while preserving back-buffer COM identities. Windowed `Present` MUST accept only the configured window as a destination override, even when both rectangles are null.
+**Verification**: Test
+**Basis**: Microsoft `D3DSWAPEFFECT` enumeration guarantees that FLIP rotates the front/back queue while preserving presented back-buffer contents.
+
 ## Direct3D 8
 
 Direct3D 8 is a dialect of the Direct3D 9 front: the same objects answer the
@@ -292,7 +306,7 @@ On-demand counters MUST report logical commands, physical draws with and without
 **Rule**: Each target subresource MUST accumulate recording-time differences, including sampled content and retained destination dependencies. Changed, added, or removed entries MUST damage both old and new bounds. Damage MUST be a cell region (DEV-FRAME-5) without promoting bounded damage to the whole target based on coverage alone.
 **Verification**: Test
 
-At most 64 vertices supply bounds. Fixed draws read XYZRHW positions or apply world, view and projection to the position alone. Programmable draws use the scalar vertex shader interpreter with float inputs. Perspective division and viewport mapping precede one-pixel raster margins, point-size expansion, and viewport/guest-scissor intersection. Nonpositive w, nonfinite values, excessive vertices, unsupported inputs or instructions use full-target bounds. Clears, copies and uploads use their destination rectangles. Size/format changes and Reset invalidate history. Reads of targets written in the frame, including targets uploaded after an earlier read, extend their producers' execution instead (GFX-REC-5).
+At most 64 vertices supply bounds. Fixed draws read XYZRHW positions or apply world, view and projection to the position alone. Programmable draws run only the statements their position and point size depend on, in the scalar vertex shader interpreter with float inputs. Perspective division and viewport mapping precede one-pixel raster margins, point-size expansion, and viewport/guest-scissor intersection. Nonpositive w, nonfinite values, excessive vertices, unsupported inputs or instructions use full-target bounds. Clears, copies and uploads use their destination rectangles. Size/format changes and Reset invalidate history. Reads of targets written in the frame, including targets uploaded after an earlier read, extend their producers' execution instead (GFX-REC-5).
 Clears and copies MUST compare their written region independently of its old destination values, including partial clears of padded depth/stencil attachments. Draws bounded inside an earlier clear, copy, or upload in the same generation also compare independently of pre-frame destination values. Proven reads of regions overwritten in both generations, or of a settled target before its first write, propagate those differences. Attachment histories MUST use their own extent; execution clips MUST remain inside the logical color view. Depth and stencil changes MUST contribute to required execution and tested draws without directly enlarging published color damage. A proven attachment read MUST propagate the changes of the version it reads at the same pixel coordinates.
 Sampled writes with unchanged command inputs MAY realign past removed writes and compare their source changes, while retaining the removed writes' bounds.
 
